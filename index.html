@@ -78,6 +78,9 @@
   }
   .footer button:hover { background: #ddd; }
   .empty { text-align: center; color: #999; padding: 24px 0; }
+  .status { margin: 0 0 12px; font-size: 0.9rem; color: #666; }
+  .status.error { color: #c33; }
+  .status:empty { display: none; }
 </style>
 </head>
 <body>
@@ -87,6 +90,7 @@
     <input type="text" id="item-input" placeholder="살 물건을 입력하세요" autocomplete="off" required>
     <button type="submit">추가</button>
   </form>
+  <p class="status" id="status" role="status" aria-live="polite"></p>
   <ul id="list"></ul>
   <p class="empty" id="empty">아직 아이템이 없습니다.</p>
   <div class="footer">
@@ -95,21 +99,74 @@
   </div>
 </div>
 
+<!-- supabase-js v2를 CDN(UMD)으로 불러온다. 전역 변수 supabase가 생긴다 -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
-  // localStorage에 목록을 저장해 새로고침 후에도 유지한다
-  const STORAGE_KEY = 'shopping-list';
-  // 저장소를 쓸 수 없는 환경(일부 미리보기 등)에서도 동작하도록 예외를 무시한다
+  // 목록은 Supabase 데이터베이스의 shop_items 테이블에 저장한다 (로그인 없이 누구나 쓰는 공용 목록)
+  // 공개(publishable) 키는 브라우저에 노출해도 되는 키이며, 접근 범위는 RLS 정책과 권한으로 정한다
+  const SUPABASE_URL = 'https://adtisauodgxzeqnxtouo.supabase.co';
+  const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_7PuwJkjM7FXamWToc-Xu-g_sIZa7YTU';
+  const TABLE = 'shop_items';
+  const LOADING_MESSAGE = '목록을 불러오는 중…';
+
+  const db = supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
   let items = [];
-  try { items = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch (e) {}
 
   const form = document.getElementById('add-form');
   const input = document.getElementById('item-input');
+  const addButton = form.querySelector('button[type="submit"]');
   const list = document.getElementById('list');
   const empty = document.getElementById('empty');
   const count = document.getElementById('count');
+  const status = document.getElementById('status');
 
-  function save() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(items)); } catch (e) {}
+  // 상태 메시지를 보여 준다 (빈 문자열이면 숨김)
+  function showStatus(message, isError = false) {
+    status.textContent = message;
+    status.classList.toggle('error', isError);
+  }
+
+  // 요청이 실패하면 오류를 알리고 서버의 최신 목록으로 되돌린다
+  function handleError(action, error) {
+    console.error(`${action} 실패:`, error);
+    showStatus(`${action}에 실패했습니다. 잠시 후 다시 시도해 주세요.`, true);
+    loadItems();
+  }
+
+  // 만든 순서대로 정렬한다 (같은 시각이면 id 순)
+  function sortItems() {
+    items.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
+  }
+
+  // 항목 하나를 목록에 넣거나, 이미 있으면 새 값으로 바꾼다
+  function upsertLocal(row) {
+    const index = items.findIndex(i => i.id === row.id);
+    if (index === -1) items.push(row);
+    else items[index] = row;
+    sortItems();
+  }
+
+  function removeLocal(id) {
+    items = items.filter(i => i.id !== id);
+  }
+
+  // 데이터베이스에서 목록 전체를 다시 읽어 온다
+  async function loadItems() {
+    const { data, error } = await db
+      .from(TABLE)
+      .select('id, name, done, created_at')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
+    if (error) {
+      console.error('목록 불러오기 실패:', error);
+      showStatus('목록을 불러오지 못했습니다. 새로고침해 주세요.', true);
+      return;
+    }
+    items = data;
+    // "불러오는 중" 안내만 지우고, 오류 메시지는 사용자가 읽을 수 있게 남겨 둔다
+    if (status.textContent === LOADING_MESSAGE) showStatus('');
+    render();
   }
 
   // 목록 전체를 다시 그린다
@@ -122,11 +179,7 @@
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
       checkbox.checked = item.done;
-      checkbox.addEventListener('change', () => {
-        item.done = checkbox.checked;
-        save();
-        render();
-      });
+      checkbox.addEventListener('change', () => toggleItem(item.id, checkbox.checked));
 
       const name = document.createElement('span');
       name.className = 'name';
@@ -135,11 +188,7 @@
       const del = document.createElement('button');
       del.className = 'delete';
       del.textContent = '삭제';
-      del.addEventListener('click', () => {
-        items = items.filter(i => i.id !== item.id);
-        save();
-        render();
-      });
+      del.addEventListener('click', () => deleteItem(item.id));
 
       li.append(checkbox, name, del);
       list.appendChild(li);
@@ -150,24 +199,60 @@
     count.textContent = `전체 ${items.length}개 · 완료 ${doneCount}개`;
   }
 
-  form.addEventListener('submit', e => {
+  async function addItem(name) {
+    const { data, error } = await db
+      .from(TABLE)
+      .insert({ name })
+      .select('id, name, done, created_at')
+      .single();
+    if (error) return handleError('추가', error);
+    upsertLocal(data);
+    render();
+  }
+
+  async function toggleItem(id, done) {
+    // 화면을 먼저 바꾸고, 실패하면 handleError가 서버 값으로 되돌린다
+    const item = items.find(i => i.id === id);
+    if (item) item.done = done;
+    render();
+    const { error } = await db.from(TABLE).update({ done }).eq('id', id);
+    if (error) handleError('완료 표시 변경', error);
+  }
+
+  async function deleteItem(id) {
+    removeLocal(id);
+    render();
+    const { error } = await db.from(TABLE).delete().eq('id', id);
+    if (error) handleError('삭제', error);
+  }
+
+  async function clearDone() {
+    const doneIds = items.filter(i => i.done).map(i => i.id);
+    if (!doneIds.length) return;
+    items = items.filter(i => !i.done);
+    render();
+    const { error } = await db.from(TABLE).delete().in('id', doneIds);
+    if (error) handleError('완료 항목 삭제', error);
+  }
+
+  form.addEventListener('submit', async e => {
     e.preventDefault();
     const name = input.value.trim();
     if (!name) return;
-    items.push({ id: Date.now() + Math.random(), name, done: false });
-    save();
-    render();
-    input.value = '';
-    input.focus();
+    addButton.disabled = true;
+    try {
+      await addItem(name);
+      input.value = '';
+    } finally {
+      addButton.disabled = false;
+      input.focus();
+    }
   });
 
-  document.getElementById('clear-done').addEventListener('click', () => {
-    items = items.filter(i => !i.done);
-    save();
-    render();
-  });
+  document.getElementById('clear-done').addEventListener('click', clearDone);
 
-  render();
+  showStatus(LOADING_MESSAGE);
+  loadItems();
 </script>
 </body>
 </html>

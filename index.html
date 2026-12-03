@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<!-- 작성: 2026-12-03 01:05 KST -->
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>쇼핑 리스트</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+    background: #f4f5f7;
+    color: #222;
+    display: flex;
+    justify-content: center;
+    padding: 40px 16px;
+  }
+  .app {
+    width: 100%;
+    max-width: 480px;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+    padding: 24px;
+  }
+  h1 { margin: 0 0 16px; font-size: 1.5rem; }
+  form { display: flex; gap: 8px; margin-bottom: 16px; }
+  input[type="text"] {
+    flex: 1;
+    padding: 10px 12px;
+    font-size: 1rem;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+  }
+  input[type="text"]:focus { outline: 2px solid #4a7dff; border-color: transparent; }
+  button {
+    padding: 10px 16px;
+    font-size: 1rem;
+    border: none;
+    border-radius: 8px;
+    background: #4a7dff;
+    color: #fff;
+    cursor: pointer;
+  }
+  button:hover { background: #3566e6; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 4px;
+    border-bottom: 1px solid #eee;
+  }
+  li input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; }
+  li .name { flex: 1; word-break: break-all; }
+  li.done .name { text-decoration: line-through; color: #999; }
+  li .delete {
+    background: transparent;
+    color: #c33;
+    padding: 4px 8px;
+    font-size: 0.9rem;
+  }
+  li .delete:hover { background: #fdecec; }
+  .footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 16px;
+    font-size: 0.9rem;
+    color: #666;
+  }
+  .footer button {
+    background: #eee;
+    color: #444;
+    padding: 6px 12px;
+    font-size: 0.85rem;
+  }
+  .footer button:hover { background: #ddd; }
+  .empty { text-align: center; color: #999; padding: 24px 0; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>🛒 쇼핑 리스트</h1>
+  <form id="add-form">
+    <input type="text" id="item-input" placeholder="살 물건을 입력하세요" autocomplete="off" required>
+    <button type="submit">추가</button>
+  </form>
+  <ul id="list"></ul>
+  <p class="empty" id="empty">아직 아이템이 없습니다.</p>
+  <div class="footer">
+    <span id="count"></span>
+    <button type="button" id="clear-done">완료 항목 삭제</button>
+  </div>
+</div>
+
+<script>
+  // localStorage에 목록을 저장해 새로고침 후에도 유지한다
+  const STORAGE_KEY = 'shopping-list';
+  // 저장소를 쓸 수 없는 환경(일부 미리보기 등)에서도 동작하도록 예외를 무시한다
+  let items = [];
+  try { items = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch (e) {}
+
+  const form = document.getElementById('add-form');
+  const input = document.getElementById('item-input');
+  const list = document.getElementById('list');
+  const empty = document.getElementById('empty');
+  const count = document.getElementById('count');
+
+  function save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(items)); } catch (e) {}
+  }
+
+  // 목록 전체를 다시 그린다
+  function render() {
+    list.innerHTML = '';
+    items.forEach(item => {
+      const li = document.createElement('li');
+      if (item.done) li.classList.add('done');
+
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = item.done;
+      checkbox.addEventListener('change', () => {
+        item.done = checkbox.checked;
+        save();
+        render();
+      });
+
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = item.name; // XSS 방지를 위해 textContent 사용
+
+      const del = document.createElement('button');
+      del.className = 'delete';
+      del.textContent = '삭제';
+      del.addEventListener('click', () => {
+        items = items.filter(i => i.id !== item.id);
+        save();
+        render();
+      });
+
+      li.append(checkbox, name, del);
+      list.appendChild(li);
+    });
+
+    const doneCount = items.filter(i => i.done).length;
+    empty.style.display = items.length ? 'none' : 'block';
+    count.textContent = `전체 ${items.length}개 · 완료 ${doneCount}개`;
+  }
+
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    items.push({ id: Date.now() + Math.random(), name, done: false });
+    save();
+    render();
+    input.value = '';
+    input.focus();
+  });
+
+  document.getElementById('clear-done').addEventListener('click', () => {
+    items = items.filter(i => !i.done);
+    save();
+    render();
+  });
+
+  render();
+</script>
+</body>
+</html>
